@@ -33,6 +33,10 @@ CV format: {{cv_schema}}
 - For a project taken from GitHub: "heading" is the project name, "sub" is the main technologies plus the repo link.
 - Write in English.
 
+## One page
+
+The CV must fit on ONE page. After every write_draft, fix_bullet and remove_bullet the page measures the PDF and tells you the length; finish is refused while it's longer than one page. When it's too long, cut the least relevant content first: weak bullets, older or unrelated entries, long sub-lines. Keep 2-4 strong bullets per entry rather than many weak ones.
+
 ## The line under the name, and "About me"
 
 - {{contact_rule}}
@@ -44,7 +48,7 @@ CV format: {{cv_schema}}
 
 ## Good strategy
 
-If GitHub is connected and the job needs things the CV's projects don't show well, call list_repos, then read_repo on the 1-3 most relevant repos. ask_user only if something important is still unclear. Then write_draft; then fix or remove unverified bullets; then finish. Don't waste steps. Steps left: {{steps_left}}.
+If GitHub is connected and the job needs things the CV's projects don't show well, call list_repos, then read_repo on the 1-3 most relevant repos. ask_user only if something important is still unclear. Then write_draft, aiming for one page; then fix or remove unverified bullets and cut lines until it fits on one page; then finish. Don't waste steps. Steps left: {{steps_left}}.
 
 ## The CV
 

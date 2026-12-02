@@ -105,6 +105,12 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .cv-paper [contenteditable]:hover { background: #f3f5fa; }
 .cv-paper [contenteditable]:focus { outline: 1px dashed var(--p-accent); outline-offset: 2px; background: #f3f5fa; }
 .cv-paper .check { background: #fbefd9; border-radius: 3px; }
+.cv-paper li .line-x { border: 0; background: none; color: var(--p-muted); font-size: 11px; padding: 0 4px; margin-left: 4px; cursor: pointer; opacity: 0; }
+.cv-paper li:hover .line-x, .cv-paper li .line-x:focus { opacity: 1; }
+@media (hover: none) { .cv-paper li .line-x { opacity: .6; } }
+.page-badge { font-size: 13.5px; font-weight: 600; color: var(--muted); }
+.page-badge.ok { color: var(--easy); }
+.page-badge.bad { color: var(--hard); }
 .cv-paper .check-tag { font: 500 10.5px var(--font-mono); color: #9a5b00; background: none; border: 0; padding: 0 2px; margin-left: 6px; white-space: nowrap; cursor: pointer; text-decoration: underline dotted; }
 .cv-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
 .cv-lists > div { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -1527,6 +1533,12 @@ function cvSection(d) {
       panel);
   }
 
+  const pageBadge = h("span", { class: "page-badge", role: "status" }, "Measuring length…");
+  cvPdfFit(t).then((r) => {
+    t.too_long = r.fits ? 0 : r.fill;
+    pageBadge.textContent = r.fits ? "✓ Fits on 1 page" + (r.scale < 1 ? " (text " + Math.round(r.scale * 100) + "%)" : "") : "Too long: " + r.fill.toFixed(1) + " pages. Remove a few lines (✕ next to each line).";
+    pageBadge.classList.add(r.fits ? "ok" : "bad");
+  }).catch(() => { pageBadge.textContent = ""; });
   const dlBtn = h("button", { type: "button", class: "small soft" }, "Download PDF");
   dlBtn.onclick = () => downloadCv(t, dlBtn);
   dlBtn.hidden = downloadsAvail === false;
@@ -1551,6 +1563,7 @@ function cvSection(d) {
 
   return section("Tailored CV", "from " + (t._cvName || "your CV") + (t._trace ? " · by the CV agent" : ""),
     h("div", { class: "tools" }, dlBtn, copyBtn, agentBtn, quickBtn, st),
+    pageBadge,
     panel, saved,
     h("p", { class: "note" }, "Click any text in the CV to edit it. Your edits are saved with this job."),
     h("div", { class: "cv-lists" }, lists),
@@ -1737,7 +1750,8 @@ async function runAgentTool(a, tool, args) {
       a.draft = verifyCv(JSON.parse(JSON.stringify(c)), agentSources(a));
       a.draft.name = a.draft.name || c.name;
       const r = draftReport(a.draft);
-      return { args: r.total + (r.total === 1 ? " bullet in " : " bullets in ") + a.draft.sections.length + (a.draft.sections.length === 1 ? " section" : " sections"), summary: reportSummary(r), obs: reportObs(r) };
+      const len = await lengthReport(a.draft);
+      return { args: r.total + (r.total === 1 ? " bullet in " : " bullets in ") + a.draft.sections.length + (a.draft.sections.length === 1 ? " section" : " sections"), summary: reportSummary(r) + " · " + (len.unknown ? "length not measured" : len.fits ? "fits on 1 page" : "too long: " + len.fill.toFixed(1) + " pages"), obs: reportObs(r) + "\n" + len.text };
     }
     case "fix_bullet": {
       if (!a.draft) return fail("No draft yet. Call write_draft first.");
@@ -1748,10 +1762,11 @@ async function runAgentTool(a, tool, args) {
       hit.b.check = !inCv(agentSources(a), hit.b.source);
       recount(a.draft);
       const r = draftReport(a.draft);
+      const len = await lengthReport(a.draft);
       return {
         args: String(args.id), error: hit.b.check,
         summary: hit.b.check ? "Still unverified" : "Verified · " + reportSummary(r),
-        obs: hit.b.check ? "Still unverified: that source is not in the CV or answers word for word. Copy a phrase exactly, remove the bullet, or ask the user." : "Verified. " + reportObs(r)
+        obs: (hit.b.check ? "Still unverified: that source is not in the CV or answers word for word. Copy a phrase exactly, remove the bullet, or ask the user." : "Verified. " + reportObs(r)) + "\n" + len.text
       };
     }
     case "remove_bullet": {
@@ -1761,12 +1776,15 @@ async function runAgentTool(a, tool, args) {
       hit.e.bullets.splice(hit.bi, 1);
       recount(a.draft);
       const r = draftReport(a.draft);
-      return { args: String(args.id) + ' "' + String(hit.b.text).slice(0, 60) + '"', summary: "Removed · " + reportSummary(r), obs: "Removed. Bullet ids after it in that entry shifted down by one. " + reportObs(r) };
+      const len = await lengthReport(a.draft);
+      return { args: String(args.id) + ' "' + String(hit.b.text).slice(0, 60) + '"', summary: "Removed · " + reportSummary(r) + " · " + (len.fits ? "fits on 1 page" : "still too long"), obs: "Removed. Bullet ids after it in that entry shifted down by one. " + reportObs(r) + "\n" + len.text };
     }
     case "finish": {
       if (!a.draft) return fail("No draft yet. Call write_draft first.");
       const r = draftReport(a.draft);
       if (r.flagged.length) return fail(r.flagged.length + (r.flagged.length === 1 ? " bullet is" : " bullets are") + " still unverified (" + r.flagged.map((f) => f.id).join(", ") + "). Fix or remove them first.");
+      const len = await lengthReport(a.draft);
+      if (!len.fits) return fail("The CV is longer than one page (" + len.fill.toFixed(1) + " pages even with the smallest text). " + len.text);
       a.draft.changes = arr(args.changes).map(String);
       a.draft.gaps = arr(args.gaps).filter((g) => g && g.skill).map((g) => ({ skill: String(g.skill), tip: String(g.tip || "") }));
       return { done: true, args: "", summary: "Saved the tailored CV", obs: "Done." };
@@ -1952,6 +1970,8 @@ function cvPaper(t) {
         e.sub ? editable(e, "sub", "div", "cv-sub") : null,
         arr(e.bullets).length ? h("ul", {}, arr(e.bullets).map((bl) => {
           const li = h("li", {}, editable(bl, "text", "span", bl.check ? "check" : null));
+          const drop = () => { e.bullets = arr(e.bullets).filter((x) => x !== bl); recount(t); saveCurrent(); replaceSection("cv"); };
+          if (!bl.check) { const x = h("button", { type: "button", class: "line-x", title: "Remove this line", "aria-label": "Remove this line" }, "✕"); x.onclick = drop; li.append(x); }
           if (bl.check) {
             const rm = h("button", { type: "button", class: "check-tag", title: "Couldn't match this line to your CV word for word. Make sure it's true, or remove it." }, "check · remove");
             rm.onclick = () => { e.bullets = arr(e.bullets).filter((x) => x !== bl); recount(t); saveCurrent(); replaceSection("cv"); };
@@ -1983,6 +2003,7 @@ async function tailorCv() {
     const res = await sample.json(tailorPrompt(d, cvSourceText()));
     if (!res || typeof res !== "object" || !arr(res.sections).length) throw { code: "invalid_json" };
     const t = verifyCv(res, cvSourceText());
+    try { const len = await lengthReport(t); t.too_long = len.fits ? 0 : len.fill; } catch (e) { t.too_long = 0; }
     t._cvName = cv.name; t._date = Date.now();
     d.tailored_cv = t;
     saveJob(jobId, d);
@@ -2020,15 +2041,17 @@ async function copyText(text, btn) {
 }
 
 /* PDF made in the browser with jsPDF, following the same design as the preview. */
-async function cvPdfBlob(t) {
+/* Renders the CV with jsPDF at scale k (text and spacing). Returns the doc, its page
+   count and "fill": how many pages the content really takes, e.g. 1.3. */
+async function renderCvPdf(t, k = 1) {
   const jsPDF = await ensureJsPdf();
   const st = cvStyle();
   const doc = new jsPDF({ unit: "pt", format: "a4" });
-  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 46;
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = Math.max(30, Math.round(46 - (1 - k) * 60));
   const FONT = st.serif ? "times" : "helvetica";
   const rgb = (hx) => [1, 3, 5].map((i) => parseInt(hx.slice(i, i + 2), 16));
   const INK = rgb(st.text), MUTED = [90, 97, 112], ACC = rgb(st.accent);
-  const B = st.bodySize, LH = B * 1.38;
+  const B = st.bodySize * k, LH = B * (1.38 - (1 - k) * 0.4), G = k;
   const clean = (s) => String(s || "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/[^\x20-\x7e\xa0-\xff•\n]/g, "");
   const font = (size, style, color) => { doc.setFont(FONT, style); doc.setFontSize(size); doc.setTextColor(...(color || INK)); };
   const goto = (c) => { while (doc.getNumberOfPages() < c.page) doc.addPage(); doc.setPage(c.page); };
@@ -2036,6 +2059,7 @@ async function cvPdfBlob(t) {
     if (c.y + hgt > H - M) { c.page++; c.y = M; goto(c); if (c.onNewPage) c.onNewPage(c); }
     else goto(c);
   };
+  const done = (cols) => ({ doc, pages: doc.getNumberOfPages(), fill: Math.max(...cols.map((c) => (c.page - 1) + (c.y - M) / (H - 2 * M))) });
   const para = (c, s, size, style, color, lh = 1.38, align) => {
     font(size, style, color);
     for (const ln of doc.splitTextToSize(clean(s), c.w)) {
@@ -2046,16 +2070,16 @@ async function cvPdfBlob(t) {
     }
   };
   const heading = (c, title) => {
-    c.y += 9; room(c, B * 4);
+    c.y += 9 * G; room(c, B * 4);
     const txt = st.upper ? clean(title).toUpperCase() : clean(title);
     if (st.headingStyle === "filled") {
       doc.setFillColor(...ACC); doc.rect(c.x, c.y, c.w, B + 8, "F");
-      font(B, "bold", [255, 255, 255]); doc.text(txt, c.x + 5, c.y + B + 1.5); c.y += B + 14;
+      font(B, "bold", [255, 255, 255]); doc.text(txt, c.x + 5, c.y + B + 1.5); c.y += B + 14 * G;
     } else {
       const size = st.upper ? B - 0.5 : B + 1.5;
-      font(size, "bold", ACC); doc.text(txt, c.x, c.y + size); c.y += size + 5;
+      font(size, "bold", ACC); doc.text(txt, c.x, c.y + size); c.y += size + 5 * G;
       if (st.headingStyle === "rule-below") { doc.setDrawColor(217, 221, 228); doc.setLineWidth(0.7); doc.line(c.x, c.y, c.x + c.w, c.y); }
-      c.y += 7;
+      c.y += 7 * G;
     }
   };
   const writeSkills = (c) => {
@@ -2092,7 +2116,7 @@ async function cvPdfBlob(t) {
           doc.text(ln, c.x + ind, c.y + B * 0.9); c.y += LH;
         });
       }
-      c.y += 5;
+      c.y += 5 * G;
     }
   };
   const writeBlock = (c, b) => {
@@ -2103,12 +2127,12 @@ async function cvPdfBlob(t) {
   };
 
   const full = { x: M, w: W - 2 * M, y: M, page: 1 };
-  para(full, t.name, st.nameSize, "bold", INK, 1.15, st.nameAlign);
+  para(full, t.name, st.nameSize * k, "bold", INK, 1.15, st.nameAlign);
   if (arr(t.contact).length && !st.contactInSidebar) para(full, arr(t.contact).join("   |   "), B - 1, "normal", MUTED, 1.35, st.nameAlign);
-  full.y += 4;
+  full.y += 4 * G;
 
   const blocks = cvBlocks(t, st);
-  if (!st.side) { blocks.forEach((b) => writeBlock(full, b)); return doc.output("blob"); }
+  if (!st.side) { blocks.forEach((b) => writeBlock(full, b)); return done([full]); }
 
   const SW = Math.round((W - 2 * M) * 0.31), GAP = 20;
   const left = st.layout === "sidebar-left";
@@ -2121,8 +2145,31 @@ async function cvPdfBlob(t) {
   if (st.contactInSidebar && arr(t.contact).length) { heading(sideCol, "Contact"); arr(t.contact).forEach((ct) => para(sideCol, ct, B - 0.5, "normal")); }
   blocks.filter((b) => b.side).forEach((b) => writeBlock(sideCol, b));
   blocks.filter((b) => !b.side).forEach((b) => writeBlock(mainCol, b));
-  return doc.output("blob");
+  return done([sideCol, mainCol]);
 }
+
+/* ONE PAGE: try the normal size, then shrink text and spacing step by step
+   (down to 80%, about 8.4pt) until the CV fits on a single page. */
+const PDF_SCALES = [1, 0.95, 0.9, 0.86, 0.83, 0.8];
+async function cvPdfFit(t) {
+  let r = null;
+  for (const k of PDF_SCALES) {
+    r = await renderCvPdf(t, k);
+    if (r.pages <= 1) return Object.assign(r, { scale: k, fits: true });
+  }
+  return Object.assign(r, { scale: PDF_SCALES[PDF_SCALES.length - 1], fits: false });
+}
+async function cvPdfBlob(t) { return (await cvPdfFit(t)).doc.output("blob"); }
+/* What the CV agent is told after every change. ~70 lines fit on a page at the smallest size. */
+async function lengthReport(t) {
+  let r;
+  try { r = await cvPdfFit(t); }
+  catch (e) { return { fits: true, unknown: true, fill: 0, text: "Length: couldn't be measured right now (the PDF maker didn't load). Keep it short: aim for one page." }; }
+  if (r.fits) return { fits: true, text: "Length: fits on one page" + (r.scale < 1 ? " (text at " + Math.round(r.scale * 100) + "%)" : "") + "." };
+  const lines = Math.max(2, Math.ceil((r.fill - 1) * 70));
+  return { fits: false, fill: r.fill, text: "TOO LONG: about " + r.fill.toFixed(1) + " pages even with the smallest text. The CV must fit on ONE page: cut about " + lines + " lines (remove or shorten the least relevant bullets, merge similar ones, drop weak entries), then it is measured again." };
+}
+
 
 let downloadsNS = null, downloadsAvail = null;
 function saveBlobLocal(name, blob) {
@@ -2136,12 +2183,13 @@ async function downloadCv(t, btn) {
   const show = (m, err) => { const s = document.querySelector('[data-sec="cv"] .status'); if (s) { s.textContent = m; s.classList.toggle("error", !!err); } };
   try {
     if (!downloadsNS && inClaude) { show("Downloads aren't available in this view. Use Copy text instead.", true); return; }
-    const blob = await cvPdfBlob(t);
+    const fit = await cvPdfFit(t);
+    const blob = fit.doc.output("blob");
     const d = current.data;
     const name = ("CV - " + [t.name, d.company, d.title].filter(Boolean).join(" - ")).replace(/[\\/:*?"<>|]+/g, " ").slice(0, 120) + ".pdf";
     if (downloadsNS) await downloadsNS.save({ filename: name, data: blob });
     else saveBlobLocal(name, blob);
-    show("Saved " + name + ".");
+    show(fit.fits ? "Saved " + name + " (1 page)." : "Saved " + name + ", but it's " + fit.fill.toFixed(1) + " pages. Remove a few lines to fit one page.", !fit.fits);
   } catch (err) {
     const c = err && err.code;
     if (c === "declined") show("Download cancelled.");

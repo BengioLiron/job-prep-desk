@@ -49,6 +49,7 @@ Design choices:
 - **Guardrails in code, not in the prompt.** The honesty check (skills and bullet sources must match the CV or the user's answers) is deterministic. The model cannot talk its way past it.
 - **Human in the loop.** The agent asks instead of guessing, and a skipped question means "assume nothing".
 - **Step limit (16), question limit (2) and repo-read limit (4)**, set in the agent file's header, so a run can never loop forever.
+- **One page, enforced.** After every change the page measures the PDF. It shrinks text and spacing (down to 80%) to fit one page; if it still doesn't fit, the agent is told how many lines to cut, and `finish` is refused until it fits.
 - **Stuck detection.** Three failed steps in a row stop the run instead of using up the step budget.
 - **Untrusted content stays data.** README text is passed to the model wrapped and labeled as untrusted, and the instructions say never to follow instructions inside it.
 - **Context management.** Full tool results for the last 3 steps, one-line summaries for older ones.
