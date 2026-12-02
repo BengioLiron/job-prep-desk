@@ -283,7 +283,9 @@ td .why { color: var(--muted); font-size: 13px; }
 .hero h1 { font-size: clamp(30px, 5vw, 46px); font-weight: 800; font-stretch: 80%; line-height: 1.02; letter-spacing: -.01em; max-width: 18ch; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; background: var(--medium-soft); color: var(--ink); border-radius: var(--radius); padding: 12px 16px; }
 .banner p { margin: 0; }
-.big-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.big-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 900px) { .big-cards { grid-template-columns: minmax(0, 1fr); } }
+.posting-text { white-space: pre-wrap; font-size: 13.5px; color: var(--muted); max-height: 360px; overflow: auto; margin: 10px 0 0; }
 @media (max-width: 640px) { .big-cards { grid-template-columns: minmax(0, 1fr); } }
 .big-card { display: flex; align-items: center; gap: 16px; padding: 22px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; color: var(--ink); text-decoration: none; transition: border-color .15s, transform .15s; }
 .big-card:hover { border-color: var(--accent); transform: translateY(-1px); }
@@ -659,6 +661,7 @@ const ERR = {
 const errMsg = (err) => ERR[err && err.code] || "Something went wrong reaching Claude. Try again.";
 
 function jobContext(d) {
+  if (d.cvOnly) return "Job: " + (d.title || "") + (d.company ? " at " + d.company : "") + (d.level ? " (" + d.level + ")" : "") + "\nThe job posting (raw text, may include page clutter):\n\"\"\"\n" + String(d._posting || "").slice(0, 12000) + "\n\"\"\"";
   return `Job: ${d.title || ""}${d.company ? " at " + d.company : ""} (${d.level || "entry level"})
 Summary: ${d.summary || ""}
 Must-have skills: ${arr(d.must_have).map((s) => s.skill).join(", ")}
@@ -2292,6 +2295,7 @@ function router() {
   if ($("flowDialog").open) closeDialog();
   const [name, arg] = location.hash.replace(/^#\/?/, "").split("/");
   if (name === "new") return showNew();
+  if (name === "cv") return showCvOnly();
   if (name === "saved") return showSaved();
   if (name === "profile") return showProfile();
   if (name === "settings") return showSettings();
@@ -2345,6 +2349,7 @@ function showHome() {
     banner,
     h("div", { class: "big-cards" },
       bigCard("#/new", "＋", "Create a new job plan", "One question at a time: the posting, your CV, how many days you have."),
+      bigCard("#/cv", "✦", "Tailor my CV only", "Paste a job link and get a CV for it. No full plan."),
       bigCard("#/saved", "▤", "Saved plans", list.length ? list.length + (list.length === 1 ? " plan" : " plans") + " · latest: " + (list[0].data.title || "Job") : "Nothing saved yet. Your plans will show up here.")),
     readiness(),
     h("p", { class: "note center" }, "First time? ", h("a", { href: "#/job/example" }, "Look around an example plan"), "."));
@@ -2361,6 +2366,7 @@ function showSaved() {
     const chips = [];
     if (d.fit && d.fit.score != null) chips.push(h("span", { class: "chip" }, "Fit " + d.fit.score + "/10"));
     if (arr(d.plan).length) chips.push(h("span", { class: "chip" }, arr(d.plan).length + "-day plan"));
+    if (d.cvOnly) chips.push(h("span", { class: "chip" }, "CV only"));
     if (d.company_notes) chips.push(h("span", { class: "chip" }, "Company tips"));
     if (d.tailored_cv) chips.push(h("span", { class: "chip ok" }, "CV tailored"));
     const del = h("button", { type: "button", class: "icon-btn", "aria-label": "Delete " + (d.title || "plan") }, "Delete");
@@ -2470,18 +2476,10 @@ function cvStepBody(s, api) {
 }
 
 /* ---------- New job plan ---------- */
-function showNew() {
-  route = { name: "new" }; setNav("");
-  const host = h("div", { class: "flow-page panel" });
-  showView(h("a", { href: "#/", class: "back" }, "← Home"), host);
-  const s = newDraft || (newDraft = { mode: inClaude ? "link" : "text", text: "", url: "", textFrom: "", notice: "", skills: $("skills").value, days: clampDays(store.get("jobprep.days", 5)), notes: "" });
-  const st0 = () => s;
-  const redrawNew = () => flowApi.redraw();
-  const flowApi = runFlow(host, {
-    title: "New job plan", state: s, finishLabel: "Build my plan", onCancel: () => go("#/"),
-    onFinish: (st) => startAnalysis(st),
-    steps: [
-      { title: () => (st0().mode === "text" ? "Paste the job posting" : "Where's the job posting?"),
+/* The "where's the job posting?" step, shared by "New job plan" and "Tailor my CV only". */
+function postingStep(st0, getHost, redrawNew) {
+  const host = { querySelector: (q) => getHost().querySelector(q) };
+  return { title: () => (st0().mode === "text" ? "Paste the job posting" : "Where's the job posting?"),
         hint: () => (st0().mode === "text" ? "Open the posting, select all (Ctrl+A), copy, and paste it here. Hebrew or English both work." : "Paste the link to the posting. I'll open it and read it."),
         busyLabel: "Reading the page…",
         body: (st) => {
@@ -2507,7 +2505,21 @@ function showNew() {
           if (st.mode === "text" || (st.textFrom === "link" && st.text)) return null;
           try { st.text = await readJobLink(st.url); st.textFrom = "link"; st.notice = ""; return null; }
           catch (e) { st.mode = "text"; st.text = ""; st.notice = e.message + " Paste the posting's text below instead."; return "__redraw"; }
-        } },
+        } };
+}
+
+function showNew() {
+  route = { name: "new" }; setNav("");
+  const host = h("div", { class: "flow-page panel" });
+  showView(h("a", { href: "#/", class: "back" }, "← Home"), host);
+  const s = newDraft || (newDraft = { mode: inClaude ? "link" : "text", text: "", url: "", textFrom: "", notice: "", skills: $("skills").value, days: clampDays(store.get("jobprep.days", 5)), notes: "" });
+  const st0 = () => s;
+  const redrawNew = () => flowApi.redraw();
+  const flowApi = runFlow(host, {
+    title: "New job plan", state: s, finishLabel: "Build my plan", onCancel: () => go("#/"),
+    onFinish: (st) => startAnalysis(st),
+    steps: [
+      postingStep(st0, () => host, redrawNew),
       { title: () => (cv ? "I'll use this CV" : "Add your CV"), hint: () => (cv ? "Your skills and experience come from it, and it's the CV I'll tailor to this job." : "I'll take your skills and experience from it, so I don't have to ask."), optional: () => !cv, skipLabel: "I don't have it now", body: cvStepBody },
       { title: "What are you good at?", when: () => !cv, hint: "Without a CV, one line about your skills helps me mark what you already know.",
         body: (st) => { const i = h("input", { type: "text", "aria-label": "Your skills" }); i.value = st.skills; i.oninput = () => { st.skills = i.value; }; return [i, h("p", { class: "note" }, "For example: Strong: Java, C, C++. Familiar: Python. Entry level, first job.")]; },
@@ -2531,7 +2543,7 @@ function showNew() {
   });
 }
 
-async function startAnalysis(s) {
+async function startAnalysis(s, opts = {}) {
   if (!sample) { toast(noAi(), true); return; }
   if (!cv) { store.set("jobprep.skills", s.skills.trim()); $("skills").value = s.skills.trim(); }
   store.set("jobprep.days", s.days); $("days").value = s.days;
@@ -2556,9 +2568,17 @@ async function startAnalysis(s) {
     data._posting = s.text;
     data.leetcode = [];
     try { data.leetcode = await pickLeetcode(data, 8); } catch (e) { /* the plan still works; "Find more questions" can retry */ }
-    const id = String(Date.now());
-    const list = store.get(HKEY, []);
-    list.unshift({ id, date: Date.now(), url: s.url, data });
+    let id = String(Date.now());
+    let list = store.get(HKEY, []);
+    const prev = opts.id ? list.find((x) => x.id === opts.id) : null;
+    if (prev) {
+      /* upgrading a "CV only" job: keep its tailored CV and folder */
+      id = prev.id;
+      if (prev.data.tailored_cv) data.tailored_cv = prev.data.tailored_cv;
+      if (prev.data._folder) data._folder = prev.data._folder;
+      list = list.filter((x) => x.id !== id);
+    }
+    list.unshift({ id, date: prev ? prev.date : Date.now(), url: s.url, data });
     store.set(HKEY, list.slice(0, 15));
     const notes = s.notes.trim();
     newDraft = null;
@@ -2570,11 +2590,66 @@ async function startAnalysis(s) {
     else toast("Your plan is ready.");
   } catch (err) {
     const code = err && err.code;
-    if (code === "cancelled") { toast("Stopped. Your answers are kept."); go("#/new"); return; }
+    const back = opts.id ? "#/job/" + opts.id : "#/new";
+    if (code === "cancelled") { toast(opts.id ? "Stopped." : "Stopped. Your answers are kept."); go(back); return; }
     const retry = h("button", { type: "button", class: "btn primary" }, "Try again");
-    retry.onclick = () => startAnalysis(s);
-    showView(h("div", { class: "working panel" }, h("h2", {}, "That didn't work"), h("p", {}, ERR[code] || "Something went wrong reaching Claude."), h("div", { class: "row center" }, h("a", { href: "#/new", class: "btn ghost" }, "Edit my answers"), retry)));
+    retry.onclick = () => startAnalysis(s, opts);
+    showView(h("div", { class: "working panel" }, h("h2", {}, "That didn't work"), h("p", {}, ERR[code] || "Something went wrong reaching Claude."), h("div", { class: "row center" }, h("a", { href: back, class: "btn ghost" }, opts.id ? "Back to the job" : "Edit my answers"), retry)));
   } finally { clearInterval(tick); }
+}
+
+/* ---------- Tailor my CV only (no full plan) ---------- */
+let cvOnlyDraft = null;
+function showCvOnly() {
+  route = { name: "cvonly" }; setNav("");
+  const host = h("div", { class: "flow-page panel" });
+  showView(h("a", { href: "#/", class: "back" }, "← Home"), host);
+  const s = cvOnlyDraft || (cvOnlyDraft = { mode: inClaude ? "link" : "text", text: "", url: "", textFrom: "", notice: "", tailorMode: "agent" });
+  const st0 = () => s;
+  const redrawNew = () => flowApi.redraw();
+  const flowApi = runFlow(host, {
+    title: "Tailor my CV only", state: s, finishLabel: "Tailor my CV", onCancel: () => go("#/"),
+    onFinish: (st) => startCvOnly(st),
+    steps: [
+      postingStep(st0, () => host, redrawNew),
+      { title: () => (cv ? "I'll tailor this CV" : "Add your CV"), hint: "Your skills and experience come from it.", body: cvStepBody, check: () => (cv ? null : "Upload your CV to continue.") },
+      { title: "How should I tailor it?", body: (st) => { st.mode_ = st.tailorMode; const c = tailorChoices({ get mode() { return st.tailorMode; }, set mode(v) { st.tailorMode = v; } }); return c; } }
+    ]
+  });
+}
+async function quickJobInfo(text) {
+  try {
+    const r = await sample.json('From this job posting, extract the job title, the company and the seniority. Reply with only JSON: {"title": "...", "company": "... or empty", "level": "... or empty"}\n\n"""\n' + text.slice(0, 6000) + '\n"""', { modelTier: "quick" });
+    return r && typeof r === "object" ? r : {};
+  } catch { return {}; }
+}
+async function startCvOnly(s) {
+  if (!sample) { toast(noAi(), true); return; }
+  route = { name: "working" }; setNav("");
+  showView(h("div", { class: "working panel" }, h("div", { class: "spinner", "aria-hidden": "true" }), h("h2", {}, "Reading the job…"), h("p", { class: "muted" }, "A few seconds, then the CV agent starts.")));
+  const info = await quickJobInfo(s.text);
+  let host = "";
+  try { host = s.url ? new URL(s.url).hostname.replace(/^www\./, "") : ""; } catch {}
+  const data = { title: String(info.title || "").trim() || "Job" + (host ? " on " + host : ""), company: String(info.company || "").trim(), level: String(info.level || "").trim(), _posting: s.text, cvOnly: true };
+  const id = String(Date.now());
+  const list = store.get(HKEY, []);
+  list.unshift({ id, date: Date.now(), url: s.url, data });
+  store.set(HKEY, list.slice(0, 15));
+  const mode = s.tailorMode;
+  cvOnlyDraft = null;
+  render(data, { id, url: s.url });
+  navSilently("#/job/" + id);
+  if (mode === "quick") tailorCv(); else runCvAgent();
+}
+function openUpgradeFlow() {
+  const d = current.data;
+  openDialogFlow({ title: d.title, state: { days: clampDays(store.get("jobprep.days", 5)), notes: "" }, finishLabel: "Build the plan",
+    steps: [
+      { title: "How many days until the interview?", hint: "I'll add the analysis, interview questions, LeetCode and a study plan. Your tailored CV stays.", body: daysPicker },
+      { title: "Did the company tell you anything?", hint: "Paste a recruiter email or interview tips, if you have any.", optional: true, skipLabel: "Nothing yet", onSkip: (st) => { st.notes = ""; },
+        body: (st) => { const ta = h("textarea", { dir: "auto", rows: "6", "aria-label": "Company tips" }); ta.value = st.notes; ta.oninput = () => { st.notes = ta.value; }; return ta; } }
+    ],
+    onFinish: (st) => startAnalysis({ text: d._posting || "", url: current.url, skills: $("skills").value, days: st.days, notes: st.notes || "" }, { id: current.id }) });
 }
 
 /* ---------- A job plan ---------- */
@@ -2605,7 +2680,11 @@ function setTab(k) {
   document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === k)));
   document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== k; });
 }
-function refreshActions() { const old = document.querySelector(".actions"); if (old && current.data) old.replaceWith(jobActions(current.data, current)); }
+function refreshActions() {
+  if (!current.data) return;
+  if (current.data.cvOnly) { if (route.name === "job") { const y = window.scrollY; render(current.data, current); window.scrollTo(0, y); } return; }
+  const old = document.querySelector(".actions"); if (old) old.replaceWith(jobActions(current.data, current));
+}
 function jobActions(d, meta) {
   const host = meta.url ? (() => { try { return new URL(meta.url).hostname.replace(/^www\./, ""); } catch { return "posting"; } })() : "";
   return h("div", { class: "actions" },
@@ -2648,6 +2727,18 @@ function render(d, meta) {
   const head = h("div", { class: "head" }, h("h1", {}, d.title || "Job plan"), h("div", { class: "meta" }, metaBits));
   if (d.fit && d.fit.score != null) head.append(h("div", { class: "fit" }, h("div", { class: "score" }, String(d.fit.score), h("small", {}, "/10")), h("p", {}, h("strong", {}, "Fit for you. "), d.fit.note || "")));
 
+  if (d.cvOnly) {
+    head.querySelector(".meta").append(h("span", { class: "chip" }, "CV only"));
+    const host = meta.url ? (() => { try { return new URL(meta.url).hostname.replace(/^www\./, ""); } catch { return "posting"; } })() : "";
+    const actions = h("div", { class: "actions" },
+      actionTile("✦", "Tailor my CV", d.tailored_cv ? "Done · run again" : cv ? "From " + cv.name : "Add your CV first", openTailorFlow, { done: !!d.tailored_cv }),
+      actionTile("＋", "Build the full plan", "Analysis, LeetCode, study days", openUpgradeFlow),
+      FS_OK ? actionTile("▣", "Save to folder", baseDir ? "Into " + baseDir.name : "Choose a folder", saveToFolderAction) : null,
+      meta.url ? actionTile("↗", "Open posting", host, null, { href: meta.url }) : null);
+    showView(top, head, actions, buildSection("cv"),
+      d._posting ? h("details", { class: "trace-saved" }, h("summary", {}, "The job posting"), h("p", { class: "posting-text", dir: "auto" }, d._posting)) : null);
+    return;
+  }
   const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": "Plan sections" }, TABS.map(([k, label]) => {
     const b = h("button", { type: "button", role: "tab", class: "tab", "data-tab": k, "aria-selected": String(k === jobTab) }, label);
     b.onclick = () => setTab(k);
@@ -2690,12 +2781,8 @@ function openDaysFlow() {
     steps: [{ title: "How many days do you have?", hint: "The study plan is rebuilt with one card per day.", body: daysPicker }],
     onFinish: (s) => { setTab("plan"); rebuildPlan(s.days); } });
 }
-function openTailorFlow() {
-  if (agentBusy()) { setTab("cv"); toast("The CV agent is already working."); return; }
-  const steps = [];
-  if (!cv) steps.push({ title: "First, your CV", hint: "Upload your current CV as a PDF. It stays in this browser.", body: cvStepBody, check: () => (cv ? null : "Upload your CV to continue.") });
-  steps.push({ title: "How should I tailor it?",
-    body: (s) => [
+function tailorChoices(s) {
+  return [
       choices(s, "mode", [
         { value: "agent", title: "CV agent", badge: "Recommended", desc: "Asks you about anything unclear, checks every line against your real experience and fixes what fails. About 1 to 2 minutes." },
         { value: "quick", title: "Quick version", desc: "One pass, no questions. You review the lines it marks." }
@@ -2705,7 +2792,13 @@ function openTailorFlow() {
         h("li", { class: profile ? "ok" : "" }, profile ? "Previous CV: its design and format" : "No previous CV (optional: adds your design)"),
         h("li", { class: ghAvailable() ? "ok" : "" }, ghAvailable() ? "GitHub: " + (useSnapshot() ? ghSnapshot.repos.length + " repos" : settings.githubUser) + " (agent only)" : "No GitHub (optional: lets the agent pick projects)")),
       profile && ghAvailable() ? null : h("p", { class: "note" }, "You can add the optional ones in ", h("a", { href: "#/profile" }, "My profile"), ".")
-    ] });
+    ];
+}
+function openTailorFlow() {
+  if (agentBusy()) { setTab("cv"); toast("The CV agent is already working."); return; }
+  const steps = [];
+  if (!cv) steps.push({ title: "First, your CV", hint: "Upload your current CV as a PDF. It stays in this browser.", body: cvStepBody, check: () => (cv ? null : "Upload your CV to continue.") });
+  steps.push({ title: "How should I tailor it?", body: tailorChoices });
   openDialogFlow({ title: "Tailor my CV", state: { mode: "agent" }, finishLabel: "Start", steps,
     onFinish: (s) => { refreshActions(); setTab("cv"); if (s.mode === "agent") runCvAgent(); else tailorCv(); } });
 }
@@ -2974,7 +3067,7 @@ function jobBriefMd(d, url) {
   if (arr(d.focus_areas).length) L.push("### What they told you to focus on", "", ...d.focus_areas.map((x) => "- " + x), "");
   if (arr(d.responsibilities).length) L.push("## What you'd do", "", ...d.responsibilities.map((x) => "- " + x), "");
   const sk = (list) => arr(list).map((s) => "- **" + s.skill + "** (" + (PILL[s.you] || "Gap") + ")" + (s.why ? ": " + s.why : ""));
-  L.push("## Knowledge they want", "", "### Must have", "", ...sk(d.must_have), "", "### Nice to have", "", ...sk(d.nice_to_have), "");
+  if (!d.cvOnly) L.push("## Knowledge they want", "", "### Must have", "", ...sk(d.must_have), "", "### Nice to have", "", ...sk(d.nice_to_have), "");
   if (arr(d.interview_format).length) L.push("## Likely interview process", "", ...d.interview_format.map((x, i) => (i + 1) + ". " + x), "");
   if (arr(d.leetcode).length) {
     L.push("## LeetCode practice", "", "| Problem | Level | Pattern | Why |", "|---|---|---|---|");

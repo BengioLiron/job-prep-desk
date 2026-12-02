@@ -54,6 +54,10 @@ Design choices:
 - **Context management.** Full tool results for the last 3 steps, one-line summaries for older ones.
 - **Observability.** Every step (thought, tool, arguments, result, duration) is shown live in a trace panel and saved with the CV.
 
+## Tailor my CV only
+
+From the home screen, "Tailor my CV only" skips the full plan: paste a job link, confirm your CV, pick the CV agent or the quick version, and get a tailored CV. A quick call reads only the job's title and company; the agent works from the posting text itself. The job is saved, and "Build the full plan" later adds the analysis, LeetCode and study plan to the same job, keeping the CV.
+
 ## Job posting from a link
 
 In the Claude desktop app, the first question of a new plan takes a link. The page opens it in the app's own browser (where you're signed in, so LinkedIn works too) and reads the page's text, through the `mcp` capability with `host:claude_browser` (only `navigate` and `get_page_text`). In a web browser, on a phone, or when a page can't be read, it switches to pasting the text.
