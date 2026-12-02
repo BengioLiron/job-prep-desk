@@ -1412,7 +1412,6 @@ function preferredFormatText() {
   if (arr(s.section_order).length) L.push("Section order: " + s.section_order.join(" → ") + ". Use these exact titles for section \"title\" fields when the content fits. Summary and skills have their own fields; the page places them in this order.");
   const named = Object.entries(s.section_titles || {}).filter(([, v]) => v).map(([k, v]) => k + ' = "' + v + '"');
   if (named.length) L.push("Section titles: " + named.join(", ") + ".");
-  if (s.headline_style) L.push("Headline: " + s.headline_style);
   if (s.bullet_style) L.push("Bullets: " + s.bullet_style);
   if (s.length) L.push("Length: " + s.length + ". Keep it to that.");
   if (s.notes) L.push("Also: " + s.notes);
@@ -1451,6 +1450,11 @@ function verifyCv(t, cvText) {
   t.contact = arr(t.contact).filter((c) => inCv(cvText, c) || skillInCv(cvText, c));
   t.removed_skills = removed;
   t.unchecked = unchecked;
+  /* "About me" shouldn't repeat what comes later (e.g. "1000+ flight hours"): flag numbers it shares with the rest of the CV. */
+  const later = [];
+  arr(t.sections).forEach((s) => arr(s.entries).forEach((e) => { later.push(e.heading || "", e.sub || ""); arr(e.bullets).forEach((b) => later.push(b.text || "")); }));
+  const laterText = later.join(" ");
+  t.summary_repeats = (String(t.summary || "").match(/\d[\d,.+%]*/g) || []).filter((n) => laterText.includes(n.replace(/[.,]$/, "")));
   return t;
 }
 
@@ -1476,19 +1480,20 @@ ${preferredFormatText()}
 
 HARD RULES (breaking any of them makes the CV useless):
 1. Use only facts that are in the CV: employers, titles, projects, degrees, dates, tools, numbers and achievements. Never add a skill, tool, language, technology, project, job, responsibility, certification, course or number that is not in the CV. Never inflate numbers, seniority or scope.
-2. What you MAY do: reorder sections, entries, bullets and skills so the most relevant come first; reword a bullet to be clearer, more active and closer to the job's wording, but only if it still describes exactly what the CV says; merge or shorten bullets; leave out items that don't help for this job; write a 2-3 sentence summary built only from CV facts.
+2. What you MAY do: reorder sections, entries, bullets and skills so the most relevant come first; reword a bullet to be clearer, more active and closer to the job's wording, but only if it still describes exactly what the CV says; merge or shorten bullets; leave out items that don't help for this job; adjust the summary as described in rule 8.
 3. Skills: only list skills written in the CV, spelled exactly as in the CV.
 4. Every bullet must have "source": a phrase of 5-12 words copied EXACTLY, character for character, from the CV line it is based on.
 5. Name and contact details: copy exactly from the CV, do not invent missing ones.
 6. If the job asks for something the CV doesn't show, do NOT put it in the CV. List it under "gaps" with a short honest tip (for example: mention in the interview that you are learning it, or a small project to do).
 7. Write the CV in English.
+8. ${SUMMARY_RULE}
+9. ${CONTACT_RULE}
 
 Reply with only one JSON object:
 {
   "name": "from the CV",
-  "headline": "short headline based on the CV, e.g. 'Computer Science graduate | C, C++, Java'",
-  "contact": ["each contact item exactly as in the CV: email, phone, city, LinkedIn, GitHub"],
-  "summary": "2-3 sentences, CV facts only, aimed at this job",
+  "contact": ["phone, email, GitHub, LinkedIn: only those in the CV, each exactly as in the CV"],
+  "summary": "the candidate's own About me paragraph with only the changes rule 8 allows",
   "skills": [{"group": "e.g. Languages", "items": ["exact skill names from the CV"]}],
   "sections": [{"title": "Experience | Projects | Education | Military service | ...", "entries": [{"heading": "title or project name, organisation", "sub": "short line like tech used or degree, may be empty", "dates": "as in the CV, may be empty", "bullets": [{"text": "the bullet", "source": "exact phrase copied from the CV"}]}]}],
   "changes": ["3-6 short notes on what you changed and why, e.g. 'Moved the embedded project to the top because the job is firmware'"],
@@ -1533,6 +1538,7 @@ function cvSection(d) {
   const checks = [];
   if (t.unchecked) checks.push(t.unchecked + (t.unchecked === 1 ? " line is" : " lines are") + " marked \"check\": the page couldn't match them word for word to your CV. Read them and fix or delete them if they aren't true.");
   if (arr(t.removed_skills).length) checks.push("Removed because they aren't in your CV: " + t.removed_skills.join(", ") + ".");
+  if (arr(t.summary_repeats).length) checks.push("About me repeats details that appear later in the CV (" + t.summary_repeats.join(", ") + "). Click the summary to edit it.");
   if (checks.length) lists.push(h("div", {}, h("h3", {}, "Honesty check"), h("ul", {}, checks.map((c) => h("li", {}, c)))));
   else lists.push(h("div", {}, h("h3", {}, "Honesty check"), h("p", { class: "muted" }, (t._trace ? "Every bullet was matched to your CV, your answers or a repo the agent read, and every skill appears in them." : "Every bullet was matched to a line in your CV or your answers, and every skill appears in them."))));
 
@@ -1606,7 +1612,7 @@ function reportObs(r) {
 }
 function draftOutline(t) {
   if (!t) return "none yet";
-  const L = ["Headline: " + (t.headline || ""), "Summary: " + (t.summary || "")];
+  const L = ["Contact: " + arr(t.contact).join(" | "), "Summary: " + (t.summary || "")];
   if (arr(t.skills).length) L.push("Skills: " + arr(t.skills).map((g) => (g.group ? g.group + ": " : "") + arr(g.items).join(", ")).join(" | "));
   arr(t.sections).forEach((s, si) => {
     L.push("[" + si + "] " + s.title);
@@ -1618,7 +1624,10 @@ function draftOutline(t) {
   return L.join("\n");
 }
 
-const CV_SCHEMA = `{"name": "from the CV", "headline": "short, from CV facts", "contact": ["each item exactly as in the CV"], "summary": "2-3 sentences, CV facts only, aimed at this job", "skills": [{"group": "e.g. Languages", "items": ["exact skill names from the CV"]}], "sections": [{"title": "Experience | Projects | Education | ...", "entries": [{"heading": "title or project, organisation", "sub": "short line, may be empty", "dates": "as in the CV, may be empty", "bullets": [{"text": "the bullet", "source": "5-12 words copied EXACTLY from the CV or the user's answers"}]}]}]}`;
+/* What goes under the name and in "About me": the candidate asked for these two rules. */
+const SUMMARY_RULE = `The summary ("About me"): start from the candidate's own About or Summary paragraph in the CV and keep its wording, voice and length. Change only two things: (1) work in a few keywords from the job, where they are true for the candidate; (2) one short phrase on the kind of role they are interested in, matching this job's direction (for example low-level and systems programming for a C or C++ job; AI agents and automation for an AI job). Do NOT add achievements, numbers, projects, employers or anything else that appears later in the CV (for example flight hours or project names). If the CV has no summary paragraph, write 2 short general sentences in the same spirit.`;
+const CONTACT_RULE = `Under the name there is NO headline or tagline. Only the contact details: phone, email, GitHub, LinkedIn (in that order, only the ones in the CV), each copied exactly from the CV.`;
+const CV_SCHEMA = `{"name": "from the CV", "contact": ["phone, email, GitHub, LinkedIn: only those in the CV, each exactly as in the CV"], "summary": "the candidate's own About me paragraph with only the changes the summary rule allows", "skills": [{"group": "e.g. Languages", "items": ["exact skill names from the CV"]}], "sections": [{"title": "Experience | Projects | Education | ...", "entries": [{"heading": "title or project, organisation", "sub": "short line, may be empty", "dates": "as in the CV, may be empty", "bullets": [{"text": "the bullet", "source": "5-12 words copied EXACTLY from the CV or the user's answers"}]}]}]}`;
 
 /* ---- Agent files: instructions live in agents/<name>.md, the code fills in the live state ---- */
 const agentFiles = {};
@@ -1660,6 +1669,8 @@ function agentPrompt(file, a, d) {
     questions_used: a.asks,
     steps_left: AGENT_MAX_STEPS - a.steps.length,
     cv_schema: CV_SCHEMA,
+    summary_rule: SUMMARY_RULE,
+    contact_rule: CONTACT_RULE,
     preferred_format: preferredFormatText(),
     cv: cv.text,
     previous_cv: profile ? profile.text : "none",
@@ -1924,7 +1935,6 @@ function cvPaper(t) {
   const cls = ["cv-paper", st.serif ? "serif" : "", st.upper ? "upper" : "", "hs-" + st.headingStyle, st.side ? "sidebar " + st.layout : "", st.bullet === "-" ? "b-dash" : st.bullet === "" ? "b-none" : ""].filter(Boolean).join(" ");
   const paper = h("article", { class: cls, "aria-label": "Tailored CV preview", style: "--p-accent:" + st.accent + ";--p-ink:" + st.text + ";--p-side:" + (st.sidebarBg || "transparent") });
   const head = h("header", { class: "cv-head", style: "text-align:" + st.nameAlign }, h("div", { class: "cv-name" }, t.name || ""));
-  if (t.headline != null) head.append(editable(t, "headline", "div", "cv-headline"));
   if (arr(t.contact).length && !st.contactInSidebar) head.append(h("div", { class: "cv-contact" }, arr(t.contact).join("  ·  ")));
   paper.append(head);
 
@@ -1980,7 +1990,7 @@ async function tailorCv() {
 }
 
 function cvPlain(t) {
-  const L = [t.name, t.headline, arr(t.contact).join(" | "), ""];
+  const L = [t.name, arr(t.contact).join(" | "), ""];
   if (t.summary) L.push("SUMMARY", t.summary, "");
   if (arr(t.skills).length) { L.push("SKILLS"); arr(t.skills).forEach((g) => L.push((g.group ? g.group + ": " : "") + arr(g.items).join(", "))); L.push(""); }
   for (const s of arr(t.sections)) {
@@ -2091,7 +2101,6 @@ async function cvPdfBlob(t) {
 
   const full = { x: M, w: W - 2 * M, y: M, page: 1 };
   para(full, t.name, st.nameSize, "bold", INK, 1.15, st.nameAlign);
-  if (t.headline) para(full, t.headline, B + 1, "normal", MUTED, 1.35, st.nameAlign);
   if (arr(t.contact).length && !st.contactInSidebar) para(full, arr(t.contact).join("   |   "), B - 1, "normal", MUTED, 1.35, st.nameAlign);
   full.y += 4;
 

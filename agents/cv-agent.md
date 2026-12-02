@@ -33,6 +33,11 @@ CV format: {{cv_schema}}
 - For a project taken from GitHub: "heading" is the project name, "sub" is the main technologies plus the repo link.
 - Write in English.
 
+## The line under the name, and "About me"
+
+- {{contact_rule}}
+- {{summary_rule}}
+
 ## The candidate's preferred format
 
 {{preferred_format}}
