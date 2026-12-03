@@ -105,6 +105,16 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .cv-paper [contenteditable]:hover { background: #f3f5fa; }
 .cv-paper [contenteditable]:focus { outline: 1px dashed var(--p-accent); outline-offset: 2px; background: #f3f5fa; }
 .cv-paper .check { background: #fbefd9; border-radius: 3px; }
+.change-box { display: flex; flex-direction: column; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.change-label { font-weight: 600; font-size: 14px; }
+.change-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.change-row input { flex: 1 1 260px; }
+.edits-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 14px; color: var(--muted); }
+.callout.lesson textarea { min-height: 0; background: var(--surface); }
+.prefs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prefs li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.prefs li:first-child { border-top: 0; }
+.prefs li input { flex: 1; }
 .cv-paper li .line-x { border: 0; background: none; color: var(--p-muted); font-size: 11px; padding: 0 4px; margin-left: 4px; cursor: pointer; opacity: 0; }
 .cv-paper li:hover .line-x, .cv-paper li .line-x:focus { opacity: 1; }
 @media (hover: none) { .cv-paper li .line-x { opacity: .6; } }
@@ -1484,6 +1494,9 @@ ${jobContext(d)}
 Responsibilities: ${arr(d.responsibilities).join("; ")}
 ${arr(d.focus_areas).length ? "The company said to focus on: " + arr(d.focus_areas).join("; ") : ""}
 
+THE CANDIDATE'S SAVED PREFERENCES (follow them, but never against the hard rules below):
+${preferencesText()}
+
 THE CANDIDATE'S PREFERRED FORMAT (from their previous CV):
 ${preferredFormatText()}
 
@@ -1561,14 +1574,44 @@ function cvSection(d) {
     ? h("details", { class: "trace-saved" }, h("summary", {}, "How the CV agent built this · " + t._trace.length + " steps"), traceList(t._trace, false))
     : null;
 
+  const changeIn = h("input", { type: "text", dir: "auto", placeholder: "e.g. shorten About me, drop the flight school entry, put STOMP first", "aria-label": "Ask for a change" });
+  const changeBtn = h("button", { type: "button", class: "small soft" }, busy ? "Working…" : "Make this change");
+  changeBtn.disabled = cvBusy || busy;
+  changeBtn.onclick = () => requestChange(changeIn);
+  changeIn.addEventListener("keydown", (e) => { if (e.key === "Enter" && !changeBtn.disabled) { e.preventDefault(); requestChange(changeIn); } });
+  const changeBox = h("div", { class: "change-box" }, h("label", { class: "change-label" }, "Want something changed?"), h("div", { class: "change-row" }, changeIn, changeBtn));
+  const learnBtn = h("button", { type: "button", class: "small" }, "Learn from my edits");
+  learnBtn.onclick = () => learnFromEdits(learnBtn);
+  const editsBar = h("div", { class: "edits-bar" }, h("span", { class: "edits-n" }), learnBtn);
+  editsBar.hidden = true;
+  setTimeout(() => updateEditsBar(t), 0);
+
   return section("Tailored CV", "from " + (t._cvName || "your CV") + (t._trace ? " · by the CV agent" : ""),
     h("div", { class: "tools" }, dlBtn, copyBtn, agentBtn, quickBtn, st),
     pageBadge,
     panel, saved,
-    h("p", { class: "note" }, "Click any text in the CV to edit it. Your edits are saved with this job."),
+    t._lessonSuggestion && !busy ? lessonCard(t) : null,
+    changeBox,
+    editsBar,
+    h("p", { class: "note" }, "Click any text in the CV to edit it, or ask for a change above. Either one can become a preference the agent follows next time."),
     h("div", { class: "cv-lists" }, lists),
     cvPaper(t));
 }
+
+/* =====================================================================
+   PREFERENCES: what the CV agent has learned from your change requests
+   and edits. Each one is a short rule you approved; every run (agent and
+   quick tailor) gets them. They never override the honesty rules.
+   ===================================================================== */
+const PREFKEY = "jobprep.prefs.v1";
+let prefs = store.get(PREFKEY, []); /* [{ text, date }] */
+const savePrefs = () => store.set(PREFKEY, prefs);
+function addPref(text) {
+  text = String(text || "").trim().replace(/^[-•]\s*/, "");
+  if (!text || prefs.some((p) => p.text.toLowerCase() === text.toLowerCase())) return false;
+  prefs.push({ text, date: Date.now() }); savePrefs(); return true;
+}
+const preferencesText = () => (prefs.length ? prefs.map((p) => "- " + p.text).join("\n") : "none yet");
 
 /* =====================================================================
    CV AGENT: our own agent loop.
@@ -1688,6 +1731,10 @@ function agentPrompt(file, a, d) {
     summary_rule: SUMMARY_RULE,
     contact_rule: CONTACT_RULE,
     preferred_format: preferredFormatText(),
+    preferences: preferencesText(),
+    task: a.revise
+      ? 'This run is a CHANGE REQUEST. The CV in CURRENT DRAFT is already finished. The user asked: "' + a.revise + '". Make exactly this change and nothing else: use set_summary, fix_bullet or remove_bullet, or write_draft (the full CV with only this change) when the change needs it. Then finish, with "changes" describing the change and "lesson" as the general preference behind it (or empty if it was a one-off).'
+      : "This run builds a new tailored CV for the job below.",
     cv: cv.text,
     previous_cv: profile ? profile.text : "none",
     answers: arr(cv.facts).length ? arr(cv.facts).map((f) => "Q: " + f.q + "\nA: " + f.a).join("\n") : "none yet",
@@ -1779,18 +1826,32 @@ async function runAgentTool(a, tool, args) {
       const len = await lengthReport(a.draft);
       return { args: String(args.id) + ' "' + String(hit.b.text).slice(0, 60) + '"', summary: "Removed · " + reportSummary(r) + " · " + (len.fits ? "fits on 1 page" : "still too long"), obs: "Removed. Bullet ids after it in that entry shifted down by one. " + reportObs(r) + "\n" + len.text };
     }
+    case "set_summary": {
+      if (!a.draft) return fail("No draft yet. Call write_draft first.");
+      const text = String(args.text || "").trim();
+      if (!text) return fail("set_summary needs args.text.");
+      a.draft.summary = text;
+      a.draft = verifyCv(a.draft, agentSources(a)); /* recomputes the About-me repeat check */
+      const len = await lengthReport(a.draft);
+      return { args: text.slice(0, 70) + (text.length > 70 ? "…" : ""), summary: "Summary updated · " + (len.fits ? "fits on 1 page" : "too long"), obs: "Summary updated." + (arr(a.draft.summary_repeats).length ? " Warning: it repeats details from later in the CV: " + a.draft.summary_repeats.join(", ") + "." : "") + "\n" + len.text };
+    }
     case "finish": {
       if (!a.draft) return fail("No draft yet. Call write_draft first.");
       const r = draftReport(a.draft);
       if (r.flagged.length) return fail(r.flagged.length + (r.flagged.length === 1 ? " bullet is" : " bullets are") + " still unverified (" + r.flagged.map((f) => f.id).join(", ") + "). Fix or remove them first.");
       const len = await lengthReport(a.draft);
       if (!len.fits) return fail("The CV is longer than one page (" + len.fill.toFixed(1) + " pages even with the smallest text). " + len.text);
-      a.draft.changes = arr(args.changes).map(String);
-      a.draft.gaps = arr(args.gaps).filter((g) => g && g.skill).map((g) => ({ skill: String(g.skill), tip: String(g.tip || "") }));
+      const newChanges = arr(args.changes).map(String);
+      const newGaps = arr(args.gaps).filter((g) => g && g.skill).map((g) => ({ skill: String(g.skill), tip: String(g.tip || "") }));
+      if (a.revise) {
+        a.draft.changes = arr(a.prevChanges).concat(["On your request: " + a.revise]);
+        a.draft.gaps = newGaps.length ? newGaps : arr(a.prevGaps);
+      } else { a.draft.changes = newChanges; a.draft.gaps = newGaps; }
+      a.lesson = String(args.lesson || "").trim();
       return { done: true, args: "", summary: "Saved the tailored CV", obs: "Done." };
     }
     default:
-      return fail("Unknown tool \"" + tool + "\". Use one of: ask_user, list_repos, read_repo, write_draft, fix_bullet, remove_bullet, finish.");
+      return fail("Unknown tool \"" + tool + "\". Use one of: ask_user, list_repos, read_repo, write_draft, set_summary, fix_bullet, remove_bullet, finish.");
   }
 }
 
@@ -1799,6 +1860,9 @@ function saveAgentResult(a) {
   recount(t);
   t._cvName = cv ? cv.name : ""; t._date = Date.now();
   t._trace = a.steps.map(({ tool, thought, args, result, ms, error }) => ({ tool, thought, args, result, ms, error }));
+  if (a.revise) t._revisedWith = a.revise;
+  /* the agent suggests a rule; it only becomes a preference if you approve it */
+  if (a.lesson && !prefs.some((p) => p.text.toLowerCase() === a.lesson.toLowerCase())) t._lessonSuggestion = a.lesson; else delete t._lessonSuggestion;
   const target = a.id && current.id === a.id ? current.data : a.data;
   target.tailored_cv = t;
   if (a.data !== target) a.data.tailored_cv = t;
@@ -1806,10 +1870,18 @@ function saveAgentResult(a) {
   autoExport(a.id, target, jobUrl(a.id));
 }
 
-async function runCvAgent() {
+async function runCvAgent(opts = {}) {
   if (!cv || agentBusy()) return;
   if (!sample) { cvMsg = { text: noAi(), err: true }; replaceSection("cv"); return; }
   const a = agent = { id: current.id, data: current.data, status: "running", steps: [], draft: null, asks: 0, repoReads: 0, repoText: "", repos: null, pending: null, ctl: null, stopped: false, error: null };
+  /* A change request: start from the finished CV and change only what was asked. */
+  const prevCv = current.data && current.data.tailored_cv;
+  if (opts.revise && prevCv) {
+    a.revise = String(opts.revise).trim();
+    a.draft = JSON.parse(JSON.stringify(prevCv));
+    ["_trace", "_lessonSuggestion", "_lessonFromEdits", "_edits"].forEach((k) => delete a.draft[k]);
+    a.prevChanges = arr(prevCv.changes); a.prevGaps = arr(prevCv.gaps);
+  }
   let retried = false, failStreak = 0;
   rerenderAgent();
   try {
@@ -1853,7 +1925,7 @@ async function runCvAgent() {
   a.ctl = null;
   rerenderAgent();
   if (agentForCurrent()) refreshActions();
-  if (a.status === "done") toast("Your tailored CV is ready.");
+  if (a.status === "done") toast(a.revise ? "Change made." : "Your tailored CV is ready.");
 }
 
 function stopAgent() {
@@ -1905,8 +1977,71 @@ function questionForm(a) {
 
 function editable(obj, key, tag, cls) {
   const el = h(tag, { class: cls || null, contenteditable: "plaintext-only", spellcheck: "true" }, obj[key] || "");
+  const original = obj[key] || "";
   el.addEventListener("input", () => { obj[key] = el.textContent; saveSoon(); });
+  /* remember what you changed by hand, so you can turn it into a preference */
+  el.addEventListener("blur", () => {
+    const T = current.data && current.data.tailored_cv;
+    if (!T) return;
+    const after = el.textContent.trim();
+    T._edits = arr(T._edits).filter((e) => e.before !== original);
+    if (after !== String(original).trim()) T._edits.push({ before: original, after });
+    saveSoon(); updateEditsBar(T);
+  });
   return el;
+}
+function updateEditsBar(T) {
+  const bar = document.querySelector('[data-sec="cv"] .edits-bar');
+  if (!bar) return;
+  const n = arr(T._edits).length;
+  bar.hidden = !n || !!T._lessonSuggestion;
+  const label = bar.querySelector(".edits-n");
+  if (label) label.textContent = "You edited " + n + (n === 1 ? " line" : " lines") + " by hand.";
+}
+async function learnFromEdits(btn) {
+  const T = current.data && current.data.tailored_cv;
+  if (!T || !arr(T._edits).length) return;
+  if (!sample) { toast(noAi(), true); return; }
+  btn.disabled = true; btn.textContent = "Thinking…";
+  try {
+    const res = await sample.json(`A candidate edited a CV that an AI wrote for them. From their edits, write 0 to 2 short, general preferences the AI should follow in future CVs for any job. Only write one if the edits show a clear, reusable pattern (for example "Keep bullets under 15 words", "Don't use the word leveraged", "Write the summary in first person"). Don't describe this specific job or these specific lines.
+
+EDITS:
+${T._edits.map((e) => '- before: "' + e.before + '"\n  after: "' + e.after + '"').join("\n")}
+
+CURRENT PREFERENCES (don't repeat these):
+${preferencesText()}
+
+Reply with only JSON: {"preferences": ["..."]}`);
+    const list = arr(res && res.preferences).map((x) => String(x).trim()).filter(Boolean);
+    if (list.length) { T._lessonSuggestion = list.join("\n"); T._lessonFromEdits = true; }
+    else { T._edits = []; toast("No general rule in these edits. They stay as one-off changes."); }
+    saveCurrent();
+  } catch (e) { toast(errMsg(e), true); }
+  replaceSection("cv");
+}
+async function requestChange(input) {
+  const text = input.value.trim();
+  if (!text) { input.focus(); toast("Write what to change first.", true); return; }
+  if (!cv) { openTailorFlow(); return; }
+  runCvAgent({ revise: text });
+}
+function lessonCard(t) {
+  const ta = h("textarea", { dir: "auto", rows: String(Math.min(4, String(t._lessonSuggestion).split("\n").length + 1)), "aria-label": "Preference to remember" });
+  ta.value = t._lessonSuggestion;
+  const yes = h("button", { type: "button", class: "small soft" }, "Remember for next time");
+  const no = h("button", { type: "button", class: "small" }, "No thanks");
+  const close = () => { delete t._lessonSuggestion; if (t._lessonFromEdits) t._edits = []; delete t._lessonFromEdits; saveCurrent(); replaceSection("cv"); };
+  yes.onclick = () => {
+    const added = ta.value.split("\n").map((x) => x.trim()).filter(Boolean).filter(addPref).length;
+    toast(added ? "Saved. The CV agent will follow " + (added === 1 ? "this" : "these") + " from now on (see My profile)." : "Already in your preferences.");
+    close();
+  };
+  no.onclick = close;
+  return h("div", { class: "callout lesson" },
+    h("h3", {}, "Remember this for next time?"),
+    h("p", { class: "note" }, t._lessonFromEdits ? "From your edits, the agent suggests this rule for future CVs. Edit it if you like." : "The agent suggests this rule behind your change, for future CVs. Edit it if you like."),
+    ta, h("div", { class: "tools" }, yes, no));
 }
 let saveT = null;
 function saveSoon() { clearTimeout(saveT); saveT = setTimeout(saveCurrent, 600); }
@@ -2852,6 +2987,25 @@ function openTailorFlow() {
 }
 
 /* ---------- My profile ---------- */
+function prefsPanel() {
+  const add = h("input", { type: "text", dir: "auto", placeholder: "Add a rule, e.g. Keep bullets under 15 words", "aria-label": "New preference" });
+  const addBtn = h("button", { type: "button", class: "small soft" }, "Add");
+  const doAdd = () => { if (addPref(add.value)) { toast("Preference added."); showProfile(); } else if (add.value.trim()) toast("Already in your preferences.", true); };
+  addBtn.onclick = doAdd;
+  add.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } });
+  return h("section", { class: "panel" }, h("h2", { class: "panel-title" }, "What the CV agent learned" + (prefs.length ? " · " + prefs.length : "")),
+    prefs.length
+      ? h("ul", { class: "prefs" }, prefs.map((p, i) => {
+          const inp = h("input", { type: "text", dir: "auto", "aria-label": "Preference" });
+          inp.value = p.text;
+          inp.addEventListener("change", () => { const v = inp.value.trim(); if (v) { prefs[i].text = v; savePrefs(); toast("Preference updated."); } });
+          const rm = h("button", { type: "button", class: "icon-btn" }, "Remove");
+          rm.onclick = () => { prefs.splice(i, 1); savePrefs(); showProfile(); toast("Preference removed."); };
+          return h("li", {}, inp, rm);
+        }))
+      : h("p", { class: "note" }, "Nothing yet. When you ask for a change in a tailored CV, or edit it yourself, the agent can suggest a rule to remember. Rules you approve show up here."),
+    h("div", { class: "change-row" }, add, addBtn));
+}
 function factsPanel() {
   const facts = cv ? arr(cv.facts) : [];
   return h("section", { class: "panel" }, h("h2", { class: "panel-title" }, "Answers you gave the CV agent"),
@@ -2879,7 +3033,7 @@ function showProfile() {
   renderCvPanel(); renderProfileInfo(); renderGithubUI(); renderSkillsPanel();
   if (cv && !arr(cv.skills).length && sample && !skillsBusy && !cv.skillsDate) extractSkills();
   showView(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "My profile"), h("p", { class: "lead" }, "What the app knows about you. It all stays in this browser."))),
-    $("cvPanel"), $("skillsPanel"), solvedPanel(), factsPanel());
+    $("cvPanel"), $("skillsPanel"), prefsPanel(), solvedPanel(), factsPanel());
 }
 
 /* ---------- Settings ---------- */

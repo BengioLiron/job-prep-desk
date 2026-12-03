@@ -41,6 +41,7 @@ The page runs the tool, records the result, and loops.
 | `list_repos` | Lists your own GitHub repos (forks skipped): name, language, last update, description. |
 | `read_repo` | Reads one repo's README, languages and top-level files (max 4 per run). What it reads becomes a valid source. |
 | `write_draft` | Writes the full tailored CV. Code checks it immediately and returns an honesty report. |
+| `set_summary` | Replaces the About me paragraph (used mainly for change requests). |
 | `fix_bullet` / `remove_bullet` | Targeted repairs, addressed by bullet id (`section.entry.bullet`). |
 | `finish` | Saves the CV. **Refused by code** while any bullet is unverified. |
 
@@ -50,6 +51,7 @@ Design choices:
 - **Human in the loop.** The agent asks instead of guessing, and a skipped question means "assume nothing".
 - **Step limit (16), question limit (2) and repo-read limit (4)**, set in the agent file's header, so a run can never loop forever.
 - **One page, enforced.** After every change the page measures the PDF. It shrinks text and spacing (down to 80%) to fit one page; if it still doesn't fit, the agent is told how many lines to cut, and `finish` is refused until it fits.
+- **Change requests and learning.** After a CV is ready you can ask for a change ("shorten About me"); the agent starts from the finished CV and changes only that. It suggests the general rule behind the change, and manual edits can be turned into rules too. Rules you approve are saved (My profile) and added to every future run; they never override the honesty rules.
 - **Stuck detection.** Three failed steps in a row stop the run instead of using up the step budget.
 - **Untrusted content stays data.** README text is passed to the model wrapped and labeled as untrusted, and the instructions say never to follow instructions inside it.
 - **Context management.** Full tool results for the last 3 steps, one-line summaries for older ones.
